@@ -27,6 +27,7 @@ from . import (
     examples,
     failures,
     forms,
+    hlsproxy,
     ipa,
     jobs,
     languages,
@@ -1031,7 +1032,7 @@ def stream_session(req: UrlReq):
             CON, language=languages.active_code(), title=r["title"], source_type="stream",
             media_path=r["best_url"], srt_source=srt_source, model_size="-",
             duration_secs=r["duration"], transcript_json=transcript,
-            page_url=url, stream_height=r["best_height"])
+            page_url=url, stream_height=0 if r.get("hls_url") else r["best_height"])
         return {"session_id": sid}
 
     return {"job_id": jobs.start(work, label="stream")}
@@ -1048,10 +1049,60 @@ def session_stream_url(sid: str, height: int = 0):
     if not url:
         return _err("err.link_gone",
                     "el enlace ya no está disponible o cambió", 502)
+    hls, hls_height = stream.playback_hls(s["page_url"], s["stream_height"])
+    if hls:
+        # HLS en HD por el proxy para reproducir; `fallback` es el progresivo
+        # por si hls.js no puede con él. La calidad la elige el menú de hls.js
+        # (se guarda con /stream-height), así que aquí no se toca la altura.
+        return {"url": hls, "height": hls_height, "heights": [], "is_hls": True,
+                "hls_proxy": True, "fallback": url}
     if height and height != s["stream_height"]:
         db.set_stream_height(CON, sid, height)
-    return {"url": url, "height": height or s["stream_height"],
-            "heights": heights, "is_hls": is_hls}
+    height = height or s["stream_height"]
+    if is_hls and heights and height == heights[-1]["height"]:
+        # HLS de siempre (RTVE, 3Cat): al crear la sesión se guardó la altura
+        # del máster, que nadie eligió; para el menú de hls.js eso es «Auto».
+        height = 0
+    return {"url": url, "height": height, "heights": heights, "is_hls": is_hls}
+
+
+class StreamHeightIn(BaseModel):
+    height: int = 0
+
+
+@app.post("/api/sessions/{sid}/stream-height")
+def session_stream_height(sid: str, body: StreamHeightIn):
+    """Recuerda la calidad elegida en el menú de HLS (0 = automática) sin pedir
+    otra URL: hls.js cambia de nivel sin recargar la fuente."""
+    s = db.get_session(CON, sid)
+    if not s or s["source_type"] != "stream":
+        return _err("err.not_stream", "no es una sesión de streaming")
+    db.set_stream_height(CON, sid, max(0, body.height))
+    return {"ok": True}
+
+
+@app.get(hlsproxy.PATH)
+def hls_proxy(request: Request, u: str = ""):
+    """Proxy HLS (ver app/hlsproxy.py): listas reescritas y segmentos a trozos.
+
+    Es un GET, así que los invitados de la red también lo usan: lo que lo
+    mantiene seguro es la lista blanca de hosts, no guest_gate."""
+    from fastapi.responses import StreamingResponse
+    from starlette.background import BackgroundTask
+    if not hlsproxy.allowed(u):
+        return _err("err.hls_host", "host no permitido en el proxy HLS", 403)
+    try:
+        status, headers, body, close = hlsproxy.fetch(
+            u, request.headers.get("range"))
+    except hlsproxy.Refused:
+        return _err("err.hls_host", "host no permitido en el proxy HLS", 403)
+    except Exception:  # noqa: BLE001
+        return _err("err.link_gone",
+                    "el enlace ya no está disponible o cambió", 502)
+    if close is None:
+        return Response(body, status_code=status, headers=headers)
+    return StreamingResponse(body, status_code=status, headers=headers,
+                             background=BackgroundTask(close))
 
 
 def _find_sidecar_subs(path: Path) -> Path | None:

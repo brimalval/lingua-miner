@@ -263,6 +263,27 @@ def _has_video(info: dict) -> bool:
     return False
 
 
+def _hd_hls(info: dict, formats: list[dict]) -> tuple[str, int]:
+    """(máster HLS, altura) si mejora la calidad del mejor progresivo, o ('', 0).
+
+    YouTube ya solo da un progresivo, el 18 a 360p, pero su HLS llega a 1080p.
+    Ese HLS no manda CORS, así que se reproduce a través de app/hlsproxy.py;
+    por eso solo cuenta si su host está en la lista blanca del proxy. Los
+    progresivos se quedan para ffmpeg (tarjetas, audio condensado)."""
+    from . import hlsproxy
+    master = ""
+    best = 0
+    for f in info.get("formats", []):
+        if "m3u8" not in (f.get("protocol") or ""):
+            continue
+        master = master or f.get("manifest_url") or ""
+        best = max(best, f.get("height") or 0)
+    top = max((f["height"] for f in formats), default=0)
+    if master and best > top and hlsproxy.allowed(master):
+        return master, best
+    return "", 0
+
+
 def _resolve_with(url: str, lang: str, args: dict | None) -> dict:
     """Un intento de resolver, con unos extractor_args. Devuelve el resultado
     completo (lleva "formats"), {"blocked"}, {"needs_download"} o {}."""
@@ -289,9 +310,15 @@ def _resolve_with(url: str, lang: str, args: dict | None) -> dict:
         if has_video:
             return {"needs_download": True, "title": info.get("title") or url}
         return {}
+    hls_url, hls_h = _hd_hls(info, formats) if not (is_hls or is_audio) else ("", 0)
     if not is_hls and _forbidden(formats[-1]["url"]):
         # El HLS ya se probó en _browser_can_load; esto cubre mp4 y audio.
-        return {"blocked": True, "title": info.get("title") or url}
+        # En YouTube el cliente por defecto da el 18 con 403 pero un HLS que sí
+        # funciona: resolve() lo junta con el progresivo de otro cliente.
+        out = {"blocked": True, "title": info.get("title") or url}
+        if hls_url:
+            out.update(hls_url=hls_url, hls_height=hls_h)
+        return out
     subs_url, subs_auto = _subs_url(info, lang)
     return {"title": info.get("title") or url,
             "duration": float(info.get("duration") or 0),
@@ -299,6 +326,7 @@ def _resolve_with(url: str, lang: str, args: dict | None) -> dict:
             "best_url": formats[-1]["url"],
             "best_height": formats[-1]["height"],
             "is_hls": is_hls, "is_audio": is_audio,
+            "hls_url": hls_url, "hls_height": hls_h,
             "subs_url": subs_url, "subs_auto": subs_auto}
 
 
@@ -321,6 +349,7 @@ def resolve(url: str) -> dict:
         return cached
     fail: dict = {}
     err = None
+    hd = None       # (args, resultado) del intento que trajo HLS sin progresivo
     for args in ytdlp.youtube_attempts(url):
         try:
             r = _resolve_with(url, lang, args)
@@ -328,9 +357,22 @@ def resolve(url: str) -> dict:
             err = err or e
             r = {"blocked": True, "title": url} if ytdlp.is_blocked(e) else {}
         if r.get("formats"):
-            ytdlp.youtube_worked(args)
+            worked = args
+            if (hd and not r.get("hls_url") and not r.get("is_hls")
+                    and not r.get("is_audio")
+                    and hd[1]["hls_height"] > r["best_height"]):
+                # Progresivo de este cliente (para ffmpeg) + HLS en HD del
+                # anterior (para reproducir). Se recuerda el del HLS: empezando
+                # por el otro, la siguiente resolución ya no lo vería.
+                r = {**r, "hls_url": hd[1]["hls_url"],
+                     "hls_height": hd[1]["hls_height"]}
+                worked = hd[0]
+            ytdlp.youtube_worked(worked)
             _CACHE[key] = (time.time(), r)      # solo éxitos; los fallos reintentan
             return r
+        if r.get("hls_url") and hd is None:
+            hd = (args, r)
+            r = {k: v for k, v in r.items() if k not in ("hls_url", "hls_height")}
         fail = fail or r                        # el primer fallo que diga algo
     if not fail and err is not None:
         failures.warn_once("stream-resolve",
@@ -352,3 +394,19 @@ def stream_url(url: str, height: int = 0) -> tuple[str, list[dict], bool]:
             chosen = exact[0]["url"]
     heights = [{"height": f["height"], "label": f["label"]} for f in fmts]
     return chosen, heights, bool(r.get("is_hls"))
+
+
+def playback_hls(url: str, height: int = 0) -> tuple[str, int]:
+    """(ruta del máster HLS por el proxy, altura preferida) para reproducir, o
+    ('', 0) si la fuente se reproduce como siempre.
+
+    La altura guardada es la del menú de HLS (0 = automática). Las sesiones
+    creadas antes guardaban la del mejor progresivo (360 en YouTube) sin que
+    nadie la eligiera: esa cuenta como automática, o quedarían fijas en 360p."""
+    from . import hlsproxy
+    r = resolve(url)
+    if not r or not r.get("hls_url"):
+        return "", 0
+    if height == r.get("best_height"):
+        height = 0
+    return hlsproxy.proxy_url(r["hls_url"]), height
