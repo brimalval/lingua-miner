@@ -363,6 +363,8 @@ PROFILES = {
         # obligatorio: el japonés tampoco separa palabras con espacios
         "spacy": "ja_core_news_sm",
         "spacy_required": True,
+        # lectura en kana sobre los kanji (Reading de Sudachi): ver furigana.py
+        "furigana": True,
         "whisper_models": {"small": "small", "large-v3": "large-v3"},
         "default_whisper": "small",
         "translate_repo": None,           # no hay ja→es en CT2

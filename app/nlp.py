@@ -26,7 +26,8 @@ _NLPS: dict = {}   # modelo spaCy por idioma
 # v4: infinitivos alemanes comprobados («komm» → «kommen»).
 # v5: se vuelve a traducir la línea con palabras escritas sin sus acentos
 #     («Adeu» → «Adéu»): su traducción guardada dejaba la palabra tal cual.
-TOK_VERSION = 5
+# v6: lectura en kana de las palabras con kanji («rb», furigana del japonés).
+TOK_VERSION = 6
 
 _POS_EQ = {("VERB", "AUX"), ("AUX", "VERB")}
 
@@ -69,9 +70,11 @@ def _head_morpheme(lemma: str) -> str:
 _UNSET = object()
 
 
-def _spacy():
+def _spacy(code: str | None = None):
+    """Modelo spaCy del idioma activo, o del que se pida (las tarjetas de
+    japonés se mandan a Anki aunque el idioma activo sea otro)."""
     from . import languages, spacy_models
-    code = languages.active_code()
+    code = code or languages.active_code()
     # get() y no `in` + []: forget_models() puede vaciar el dict desde el
     # hilo del job de descarga mientras otra petición tokeniza
     model = _NLPS.get(code, _UNSET)
@@ -236,6 +239,7 @@ def tokenize(text: str) -> list[dict]:
     from . import languages
     prof = languages.profile()
     check_verbs = prof.get("verb_infinitive_check")
+    furi = prof.get("furigana")
     for tok in doc:
         if tok.is_space:
             continue
@@ -258,8 +262,63 @@ def tokenize(text: str) -> list[dict]:
              "ws": tok.whitespace_}
         if is_word and tok.i in sep:
             d["sep"] = sep[tok.i][1]           # la partícula: «an» de «anfangen»
+        if furi:
+            # de la misma pasada de spaCy: el furigana no cuesta otra
+            rb = _furigana_of(tok)
+            if rb:
+                d["rb"] = rb                   # [["抱", "かか"], ["え", ""]]
         toks.append(d)
     return toks
+
+
+def _furigana_of(tok) -> list | None:
+    from . import furigana
+    reading = tok.morph.get("Reading")
+    return furigana.segments(tok.text, reading[0] if reading else "")
+
+
+def lemma_reading(lemma: str, code: str | None = None) -> str:
+    """Lectura en hiragana del lema (抱える → かかえる), o "" si no tiene kanji
+    o el idioma no lleva furigana.
+
+    No se saca de la lectura del token: 来(き)ます es 来る, que se lee くる.
+    Se analiza el lema solo: una frase de una palabra, al abrir el popup o
+    al mandar una tarjeta, no en cada línea.
+    """
+    from . import furigana, languages
+    code = code or languages.active_code()
+    # una expresión seleccionada («重い 荷物 を 抱える») ya lleva el furigana
+    # en la línea: una tira de kana con todo junto no ayuda
+    if (not languages.PROFILES.get(code, {}).get("furigana")
+            or not furigana.has_kanji(lemma) or any(c.isspace() for c in lemma)):
+        return ""
+    model = _spacy(code)
+    if model is None:
+        return ""
+    parts = []
+    for tok in model(lemma):
+        reading = tok.morph.get("Reading")
+        if not reading:
+            return ""
+        parts.append(furigana.to_hiragana(reading[0]))
+    out = "".join(parts)
+    return "" if furigana.has_kanji(out) else out
+
+
+def furigana_html(text: str, code: str | None = None) -> str:
+    """La frase con <ruby> sobre los kanji (campo Frase de las tarjetas), o
+    "" si el idioma no lleva furigana o no hay nada que poner."""
+    from . import furigana, languages
+    code = code or languages.active_code()
+    if not languages.PROFILES.get(code, {}).get("furigana") or not furigana.has_kanji(text):
+        return ""
+    model = _spacy(code)
+    if model is None:
+        return ""
+    toks = [(tok.text, _furigana_of(tok)) for tok in model(text) if not tok.is_space]
+    if not any(rb for _, rb in toks):
+        return ""
+    return furigana.ruby_html(text, toks)
 
 
 def selection_info(text: str, context: str = "") -> dict:

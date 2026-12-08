@@ -208,6 +208,16 @@ video { width: 100%; max-height: 56vh; background: #000; display: block; }
   text-shadow: 0 1px 3px #000; max-width: 92%; overflow: hidden;
 }
 #overlay-ca.longtext { font-size: calc(16px * var(--sub-scale, 1)); line-height: 1.35; }
+/* Furigana: la lectura va en data-r y se pinta aquí, fuera del texto
+   seleccionable (ver tokenText en app.js). Con el interlineado de .furi la
+   lectura cabe en el aire de la línea y el subtítulo no cambia de alto. */
+ruby { ruby-align: center; }
+rt[data-r]::before { content: attr(data-r); }
+rt[data-r] { font-size: .5em; user-select: none; -webkit-user-select: none; }
+#overlay-ca rt[data-r] { color: #e8e9f2; }
+.furi #overlay-ca { line-height: 1.95; }
+.furi #overlay-ca.longtext { line-height: 1.8; }
+.furi .seg { line-height: 1.9; }
 #overlay-es {
   display: block; margin: 7px auto 0; font-size: calc(16.5px * var(--sub-scale, 1));
   color: #c8cbe0; background: #05060aa8;
