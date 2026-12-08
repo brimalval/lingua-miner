@@ -563,21 +563,82 @@ function ensureHls() {
 // todos los manifiestos: el de DW da MEDIA_ERR_SRC_NOT_SUPPORTED y el vídeo se
 // queda en 0:00 sin decir nada. El nativo solo es fiable en Safari/WKWebView.
 const IS_CHROMIUM = /Chrome\/|Chromium\/|Edg\//.test(navigator.userAgent);
-async function setVideoSrc(url, isHls) {
+// `fallback`: URL progresiva a la que caer si hls.js no puede con el HLS (el
+// de YouTube pasa por nuestro proxy; si falla, mejor 360p que un vídeo mudo).
+async function setVideoSrc(url, isHls, { fallback = "", height = 0 } = {}) {
   if (HLS) { HLS.destroy(); HLS = null; }
+  HLS_PREF = height;
   const wantHls = isHls || /\.m3u8(\?|$)/i.test(url || "");
   if (wantHls && (IS_CHROMIUM || !V.canPlayType("application/vnd.apple.mpegurl"))) {
     const Hls = await ensureHls().catch(() => null);
     if (Hls && Hls.isSupported()) {
-      HLS = new Hls({ enableWorker: true, backBufferLength: 30 });
-      HLS.on(Hls.Events.ERROR, (_e, d) => {
-        if (d.fatal) showProgress(1, t("job.hls_err"), true);
+      const hls = HLS = new Hls({ enableWorker: true, backBufferLength: 30 });
+      hls.on(Hls.Events.ERROR, (_e, d) => {
+        if (!d.fatal || HLS !== hls) return;
+        if (!fallback) { showProgress(1, t("job.hls_err"), true); return; }
+        const at = V.currentTime || 0, playing = !V.paused;
+        hls.destroy(); HLS = null;
+        $("quality-btn").hidden = true; $("quality-menu").hidden = true;
+        V.src = fallback;
+        V.addEventListener("loadedmetadata", () => {
+          V.currentTime = at; if (playing) V.play();
+        }, { once: true });
       });
-      HLS.loadSource(url); HLS.attachMedia(V);
+      // el menú de calidad sale de los niveles del máster: vale para todo HLS
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (HLS !== hls) return;
+        const i = hlsLevelFor(HLS_PREF);
+        if (i >= 0) hls.currentLevel = i; else HLS_PREF = 0;
+        renderHlsMenu();
+      });
+      hls.on(Hls.Events.LEVEL_SWITCHED, () => { if (HLS === hls) renderHlsMenu(); });
+      hls.loadSource(url); hls.attachMedia(V);
       return;
     }
   }
   V.src = url;                            // nativo (Safari/WKWebView) o fallback
+}
+
+// ---------- calidad en HLS (niveles de hls.js) ----------
+// Sin hls.js (HLS nativo de Safari/WKWebView) no hay niveles que elegir: el
+// botón sigue oculto, como antes. HLS_PREF es la altura pedida (0 = Auto).
+let HLS_PREF = 0;
+function hlsHeights() {
+  const hs = new Set((HLS?.levels || []).map((l) => l.height).filter((h) => h > 0));
+  return [...hs].sort((a, b) => b - a);
+}
+// a igual altura (YouTube da avc1 y vp9) el de más bitrate
+function hlsLevelFor(height) {
+  let best = -1;
+  (HLS?.levels || []).forEach((l, i) => {
+    if (height && l.height === height
+        && (best < 0 || l.bitrate > HLS.levels[best].bitrate)) best = i;
+  });
+  return best;
+}
+function renderHlsMenu() {
+  const btn = $("quality-btn"), hs = hlsHeights();
+  if (!HLS || hs.length < 2) { btn.hidden = true; return; }
+  btn.hidden = false;
+  const cur = HLS.levels[HLS.currentLevel]?.height || 0;
+  const auto = HLS.autoLevelEnabled;
+  btn.textContent = auto ? (cur ? `${t("q.auto")} · ${cur}p` : t("q.auto")) : cur + "p";
+  const on = auto ? 0 : cur;
+  $("quality-menu").innerHTML = [0, ...hs]
+    .map((h) => `<button data-h="${h}" class="${h === on ? "on" : ""}">`
+      + `${h ? h + "p" : esc(t("q.auto"))}</button>`)
+    .join("");
+  for (const b of $("quality-menu").querySelectorAll("button"))
+    b.onclick = () => { $("quality-menu").hidden = true; setHlsHeight(+b.dataset.h); };
+}
+function setHlsHeight(h) {
+  if (!HLS) return;
+  HLS_PREF = h;
+  HLS.currentLevel = h ? hlsLevelFor(h) : -1;   // sin recargar la fuente
+  renderHlsMenu();
+  if (SESSION?.source_type === "stream")        // recordarla, como el progresivo
+    api(`/api/sessions/${SESSION.id}/stream-height`,
+        { method: "POST", body: JSON.stringify({ height: h }) }).catch(() => {});
 }
 
 // Salir del reproductor sin esto dejaba el vídeo sonando de fondo y, en HLS,
@@ -596,9 +657,12 @@ async function loadStreamUrl(sid, height) {
   hideProgress();
   if (r.error) { showProgress(1, errMsg(r), true); return; }
   const at = V.currentTime || 0, playing = !V.paused;
-  STREAM_HEIGHTS = r.is_hls ? [] : (r.heights || []);   // HLS: ABR automático
+  // HLS: el menú lo arma hls.js con sus niveles y su ABR ya baja la calidad
+  // si se atasca, así que la auto-bajada de abajo no se mete (lista vacía).
+  STREAM_HEIGHTS = r.is_hls ? [] : (r.heights || []);
   STREAM_H = r.height || 0;
-  await setVideoSrc(r.url, r.is_hls);
+  await setVideoSrc(r.url, r.is_hls,
+                    { fallback: r.fallback || "", height: r.is_hls ? STREAM_H : 0 });
   if (height) {   // cambio de calidad: preservar el punto
     V.addEventListener("loadedmetadata", () => {
       V.currentTime = at; if (playing) V.play();
@@ -608,6 +672,7 @@ async function loadStreamUrl(sid, height) {
 }
 
 function renderQualityMenu() {
+  if (HLS) { renderHlsMenu(); return; }
   const btn = $("quality-btn");
   if (STREAM_HEIGHTS.length < 2) { btn.hidden = true; return; }
   btn.hidden = false;
