@@ -5,6 +5,7 @@ Si `static/index.html` referencia `app.js?v=X` con una X vieja, los navegadores
 usaron una versión previa nunca reciben los arreglos. Este test ata el `?v=` a
 la versión de `pyproject.toml` para que no vuelva a quedar rezagado.
 """
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -38,3 +39,27 @@ def test_sw_cache_name_matches_version():
         f"CACHE del sw.js ({m.group(1)}) no coincide con la versión "
         f"{_project_version()} de pyproject.toml"
     )
+
+
+def test_share_target_uses_the_open_flow():
+    # compartir desde Android a la PWA llega como /?open=… (o con el enlace
+    # dentro de `text`): el mismo diálogo que el menú de la extensión
+    m = json.loads((ROOT / "static" / "manifest.webmanifest").read_text(encoding="utf-8"))
+    st = m["share_target"]
+    assert st["action"] == "/" and st["method"] == "GET"
+    assert st["params"]["url"] == "open"
+
+
+def test_open_param_waits_for_the_users_click():
+    """Cualquier web puede enlazar a localhost:8977/?open=…: el enlace solo se
+    pide al servidor tras pulsar «Ver online» en el diálogo, y ?open= se borra
+    de la barra pase lo que pase."""
+    js = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+    html = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    assert '<dialog id="open-dlg">' in html
+    body = js[js.index("function offerOpenLink()"):]
+    body = body[:body.index("\n}\n")]
+    assert "isWebLink(link)" in body
+    assert body.index('returnValue !== "ok"') < body.index("watchOnline(link)")
+    assert body.count("forgetOpenParam()") == 2       # rechazado y al cerrar
+    assert "history.replaceState" in js

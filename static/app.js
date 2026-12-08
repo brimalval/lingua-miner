@@ -352,14 +352,61 @@ $("yt-btn").onclick = async () => {
   if (res) openSession(res.session_id);
 };
 
-$("url-btn").onclick = async () => {
-  const url = $("yt-url").value.trim();
+// «Ver online»: lo usan el botón y los enlaces que llegan con ?open= (el menú
+// de la extensión, o compartir desde Android a la PWA)
+async function watchOnline(url) {
   if (!url) return;
   const r = await api("/api/sessions/stream", { method: "POST", body: JSON.stringify({ url }) });
   if (r.error) { showProgress(1, errMsg(r), true); return; }
   const res = await pollJob(r.job_id, t("job.resolving"));
   if (res) openSession(res.session_id);
-};
+}
+$("url-btn").onclick = () => watchOnline($("yt-url").value.trim());
+
+// ---------- abrir un enlace que llega en la URL (?open=…) ----------
+// Cualquier web puede enlazar a localhost:8977/?open=…, así que el enlace no
+// se toca hasta que el usuario pulsa «Ver online» en el diálogo: nada de
+// pedirlo al cargar. Al compartir desde Android (share_target del manifest)
+// muchas apps meten el enlace en el texto, no en `url`: se saca de ahí.
+const OPEN_PARAMS = ["open", "text", "title"];
+function linkFromLocation() {
+  const q = new URLSearchParams(location.search);
+  if (q.has("open")) return q.get("open").trim();
+  const m = (q.get("text") || "").match(/https?:\/\/\S+/);
+  return m ? m[0] : null;
+}
+function isWebLink(raw) {
+  try { return ["http:", "https:"].includes(new URL(raw).protocol); }
+  catch { return false; }
+}
+// quitar ?open= de la barra: recargar no vuelve a preguntar
+function forgetOpenParam() {
+  const u = new URL(location.href);
+  OPEN_PARAMS.forEach((k) => u.searchParams.delete(k));
+  history.replaceState(history.state, "", u.pathname + u.search + u.hash);
+}
+function offerOpenLink() {
+  const link = linkFromLocation();
+  if (link === null) return;
+  if (!isWebLink(link)) {
+    forgetOpenParam();
+    toast(t("open.bad"), "err");
+    return;
+  }
+  // el idioma en que se creará la sesión: en el primer arranque puede seguir
+  // siendo el de por defecto, y así se ve antes de pulsar
+  const lang = (SETTINGS?.languages || []).find((l) => l.code === SETTINGS?.language);
+  $("open-url").textContent = link;
+  $("open-lang").textContent = lang ? t("open.lang", lang.name) : "";
+  $("open-dlg").returnValue = "";
+  $("open-dlg").showModal();
+  $("open-dlg").addEventListener("close", () => {
+    forgetOpenParam();
+    if ($("open-dlg").returnValue !== "ok") return;
+    $("yt-url").value = link;   // por si falla y toca «Importar»
+    watchOnline(link);
+  }, { once: true });
+}
 
 // ---------- jobs (progreso global, visible también en la home) ----------
 function showProgress(v, msg, isError = false) {
@@ -2410,7 +2457,8 @@ function nextRec() {
 $("rec-chip").onclick = () => nextRec();
 
 // ---------- init ----------
-loadSettings();
+// el diálogo de ?open= espera a los ajustes: idioma de la interfaz y de estudio
+loadSettings().then(() => { if (!EMBED) offerOpenLink(); });
 if (!EMBED) loadSessions();             // incrustada no hay biblioteca que pintar
 refreshAnki();
 

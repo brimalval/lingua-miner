@@ -19,6 +19,17 @@ in a transparent layer over it.
 When LinguaMiner updates, click the reload arrow on the extension's card in
 `chrome://extensions` (or restart Chrome).
 
+## Open in LinguaMiner (right-click)
+
+The extension also adds two items to the right-click menu, on any site:
+
+- **Open link in LinguaMiner**, on any http(s) link.
+- **Open this video in LinguaMiner**, on a YouTube video page.
+
+Both open LinguaMiner in a new tab (on the port set in the options) and ask
+before doing anything: click **Watch online** to stream the link, as with the
+app's own button, or **Cancel**. The extension never reads the page.
+
 ## Files
 
 | File | What it does |
@@ -26,5 +37,5 @@ When LinguaMiner updates, click the reload arrow on the extension's card in
 | `content.js` | Mounts the layer on `/watch` pages, sends the video's state and the keys, runs LinguaMiner's commands. |
 | `page.js` | Runs inside the page to seek with Netflix's own player (setting `currentTime` crashes Netflix). |
 | `overlay.html`, `overlay.js` | The extension page inside the layer. It loads LinguaMiner (`http://127.0.0.1:8977/?embed=netflix`) and passes the messages. |
-| `background.js` | The toolbar icon turns the layer on and off. |
+| `background.js` | The toolbar icon turns the layer on and off. The right-click items open links in LinguaMiner. |
 | `options.html` | LinguaMiner's port, 8977 unless you changed it. |

@@ -126,6 +126,13 @@ icon. Typing in Netflix's search box works as usual.
 - **Notes of other types go to Anki untouched.** That covers your own decks
   and anything else that isn't a LinguaMiner note.
 
+## Open links from the browser
+
+The extension also adds **Open link in LinguaMiner** to the right-click menu
+of any link, and **Open this video in LinguaMiner** on YouTube video pages.
+LinguaMiner opens in a new tab and asks first: **Watch online** streams it,
+the same as pasting the link and pressing the button.
+
 ## Without the extension
 
 LinguaMiner also works with asbplayer alone. **🍿 Netflix** in the library

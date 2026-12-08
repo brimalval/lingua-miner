@@ -558,6 +558,18 @@
   </form>
 </dialog>
 
+<dialog id="open-dlg">
+  <form method="dialog">
+    <h3 data-i18n="open.title">¿Ver este enlace online?</h3>
+    <p id="open-url" class="open-url"></p>
+    <p id="open-lang" class="dim"></p>
+    <div class="row actions">
+      <button value="cancel" type="submit" data-i18n="btn.cancel">Cancelar</button>
+      <button value="ok" type="submit" class="primary" data-i18n="hero.online">Ver online</button>
+    </div>
+  </form>
+</dialog>
+
 <script>
   // PWA: registra el service worker (solo en contexto seguro: localhost o
   // https del modo compartir por Tailscale). Falla en silencio donde no aplica.
