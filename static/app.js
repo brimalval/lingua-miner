@@ -863,6 +863,28 @@ function reconstructWs(seg) {
   return (seg._ws = true);
 }
 
+// Furigana (japonés): el backend manda «rb» = [["抱", "かか"], ["え", ""]] en
+// los tokens con kanji. La lectura va en un atributo y la pinta el CSS
+// (rt::before): el texto generado no entra en textContent ni en la selección,
+// así que el clic, el arrastre y lo que va a la tarjeta siguen viendo «抱え»
+// y no «抱かかえ».
+function furiganaMode() {
+  return SETTINGS?.has_furigana ? (SETTINGS.furigana || "unknown") : "off";
+}
+
+function showFurigana(t) {
+  const mode = furiganaMode();
+  if (!t.rb || mode === "off") return false;
+  // «unknown» (estilo Migaku): la lectura se quita al conocer la palabra
+  return mode === "all" || !(t.is_word && stOf(t.lemma) === "known");
+}
+
+function tokenText(t) {
+  if (!showFurigana(t)) return esc(t.t);
+  return t.rb.map(([txt, r]) => r
+    ? `<ruby>${esc(txt)}<rt data-r="${esc(r)}"></rt></ruby>` : esc(txt)).join("");
+}
+
 function tokenHtml(seg) {
   if (!(seg.tokens && seg.tokens.length)) return esc(seg.text);
   const hasWs = seg.tokens[0].ws !== undefined || reconstructWs(seg);
@@ -878,8 +900,8 @@ function tokenHtml(seg) {
     const rec = (tier && isRecWord(t)) ? " rec-w" + tier : "";
     const cls = (joined ? " nsr" : "") + (prevJoined ? " nsl" : "") + rec;
     const html = t.is_word
-      ? `<span class="t st-${st}${cls}" data-l="${esc(t.lemma)}">${esc(t.t)}</span>`
-      : `<span>${esc(t.t)}</span>`;
+      ? `<span class="t st-${st}${cls}" data-l="${esc(t.lemma)}">${tokenText(t)}</span>`
+      : `<span>${tokenText(t)}</span>`;
     prevJoined = joined;
     // «ws» = espaciado original; sin él, espacio antes de cada palabra (legado)
     if (hasWs) return html + (t.ws ? " " : "");
@@ -1200,7 +1222,9 @@ function renderPopupLookup(r) {
   const lvl = zipfLevel(r.zipf);
   $("wp-level").textContent = `${LEVEL_LABEL[lvl]} ★${lvl}`;
   // forma de diccionario si la hay («der Handschuh», «anfangen»)
-  $("wp-meta").textContent = `${r.headword || lemmaLabel(r.lemma)}${r.pos ? " · " + r.pos : ""}`;
+  // y la lectura del lema en japonés: 抱える【かかえる】
+  const reading = r.reading && furiganaMode() !== "off" ? `【${r.reading}】` : "";
+  $("wp-meta").textContent = `${r.headword || lemmaLabel(r.lemma)}${reading}${r.pos ? " · " + r.pos : ""}`;
   $("wp-sentence-es").textContent = r.sentence_es || "";
   // con base ≠ español no hay acepciones (fuentes en español); no es un fallo.
   // Tampoco si hay glosas debajo: el alemán no tiene acepciones de Apertium y
@@ -1683,6 +1707,11 @@ function applySettings() {
   $("set-card-layout").value = SETTINGS.card_layout || "reading";
   $("set-card-sentences").value = String(SETTINGS.card_sentences || 1);
   $("set-card-examples").value = String(SETTINGS.card_examples ?? 2);
+  $("set-furigana-row").hidden = !SETTINGS.has_furigana;
+  $("set-furigana").value = SETTINGS.furigana || "unknown";
+  // con furigana, más interlineado: el subtítulo no salta de altura entre
+  // una línea con lecturas y otra sin ellas
+  document.documentElement.classList.toggle("furi", furiganaMode() !== "off");
   // El servidor no ve navigator.languages, así que resuelve "auto" como inglés.
   // En el primer arranque fijamos aquí el valor real: solo quien tenga la
   // interfaz en español traduce a español.
@@ -2012,6 +2041,10 @@ $("set-online").onchange = () => saveSettings({ online_enabled: $("set-online").
 $("set-ui-lang").onchange = () => saveSettings({ ui_lang: $("set-ui-lang").value });
 $("set-card-layout").onchange = () => saveSettings({ card_layout: $("set-card-layout").value });
 $("set-card-sentences").onchange = () => saveSettings({ card_sentences: parseInt($("set-card-sentences").value, 10) });
+$("set-furigana").onchange = async () => {
+  await saveSettings({ furigana: $("set-furigana").value });
+  if (SEGS.length) { renderSegs(); renderOverlay(); }
+};
 $("set-card-examples").onchange = () => saveSettings({ card_examples: parseInt($("set-card-examples").value, 10) });
 $("set-audio-trim").onchange = () => saveSettings({ audio_trim: $("set-audio-trim").checked });
 $("set-language").onchange = async () => {

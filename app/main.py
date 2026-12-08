@@ -493,6 +493,10 @@ DEFAULT_SETTINGS = {
     # plantilla de las tarjetas en Anki: "reading" (palabra y frase delante)
     # o "listening" (delante solo imagen y audio, para entrenar el oído)
     "card_layout": "reading",
+    # furigana (japonés): "all" en todas las palabras con kanji, "unknown"
+    # solo en las que aún no son conocidas (estilo Migaku: la lectura se va
+    # quitando a medida que aprendes la palabra) o "off"
+    "furigana": "unknown",
     "keymap": {"prev": "a", "next": "d", "replay": "s", "mine": "q",
                "subs": "w", "browser": "g", "copy": "c", "dual": "e",
                "autopause": "p", "fullscreen": "f", "recommended": "r"},
@@ -726,7 +730,8 @@ def session_detail(sid: str):
     if not s:
         return JSONResponse({"error": "not found"}, status_code=404)
     s["transcript"] = json.loads(s.pop("transcript_json"))
-    if s["transcript"] and (s.get("tok_version") or 0) < nlp.TOK_VERSION:
+    ver = s.get("tok_version") or 0
+    if s["transcript"] and ver < nlp.TOK_VERSION:
         from_subs = s.get("srt_source") in ("youtube_subs", "youtube_auto", "srt")
         for seg in s["transcript"]:
             if from_subs:
@@ -736,8 +741,11 @@ def session_detail(sid: str):
                 clean = subs.strip_annotations(re.sub(r"\s+sub\d+$", "", seg["text"]))
                 seg["text"] = clean or seg["text"]
             seg["tokens"] = nlp.tokenize(seg["text"])
-            if seg.get("text_es") and _respell_text(seg["text"]) != seg["text"]:
-                # traducida con «Adeu» tal cual: el frontend la vuelve a pedir
+            if (ver < 5 and seg.get("text_es")
+                    and _respell_text(seg["text"]) != seg["text"]):
+                # traducida con «Adeu» tal cual (antes de la v5): el frontend
+                # la vuelve a pedir. Las de la v5 en adelante ya se tradujeron
+                # bien; la v6 (furigana) no debe tirar esas traducciones.
                 seg.pop("text_es")
                 seg.pop("es_b", None)
         db.update_transcript(CON, sid, json.dumps(s["transcript"]),
@@ -1314,6 +1322,8 @@ def lookup(req: LookupReq):
         "sentence_es": sentence_es,
         "ipa": ipa.ipa(req.selection),
         "tts": piper_tts.available(),
+        # lectura del lema en hiragana (japonés): 抱える【かかえる】
+        "reading": nlp.lemma_reading(lemma),
     }
 
 
@@ -2733,6 +2743,8 @@ def _settings_payload() -> dict:
     s["sources"] = list(prof.get("sources") or [])
     # el botón de «probar con un ejemplo» solo donde hay frases validadas
     s["has_sample"] = sample.available(languages.active_code())
+    # el ajuste de furigana solo se enseña en los idiomas que lo tienen
+    s["has_furigana"] = bool(prof.get("furigana"))
     return s
 
 
@@ -2751,7 +2763,9 @@ _SETTING_TYPES = {
     "card_examples": int,
     "base_language": str, "rec_min_zipf": (int, float),
     "reader_mark_known": bool, "card_layout": str, "deck_by_lang": dict,
+    "furigana": str,
 }
+FURIGANA_MODES = ("all", "unknown", "off")
 _SETTING_RANGES = {"sub_scale": (0.3, 3.0), "speed_default": (0.25, 3.0),
                    "anki_port": (1, 65535), "rec_min_zipf": (0, 7),
                    "card_sentences": (1, 3), "card_examples": (0, 3)}
@@ -2778,6 +2792,8 @@ def post_settings(body: dict):
         return JSONResponse({"error": "ui_lang no soportado"}, status_code=400)
     if "card_layout" in body and body["card_layout"] not in anki.CARD_LAYOUTS:
         return JSONResponse({"error": "card_layout no soportado"}, status_code=400)
+    if "furigana" in body and body["furigana"] not in FURIGANA_MODES:
+        return JSONResponse({"error": "furigana no soportado"}, status_code=400)
     if ("base_language" in body and body["base_language"] != "auto"
             and body["base_language"] not in languages.BASE_NAMES):
         return _err("err.base_lang", "idioma base no soportado")

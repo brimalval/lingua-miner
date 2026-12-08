@@ -274,7 +274,36 @@ def note_intervals(note_ids: list[int]) -> dict[int, int]:
     return out
 
 
+def _furigana_fields(card: dict) -> tuple[str, str]:
+    """(Frase, ParaulaES) con la lectura de las tarjetas de japonés.
+
+    La frase lleva <ruby> sobre los kanji y la traducción de la palabra va
+    precedida de la lectura del lema: «【かかえる】 to hold». Es HTML normal
+    en los campos: ni campos nuevos ni el filtro {{furigana:}} en la
+    plantilla, que el tipo de nota es el mismo para todos los idiomas (y ese
+    filtro convertiría en ruby cualquier «[…]» de una frase en catalán).
+    Solo cambia lo que se manda; en la base de datos la frase sigue siendo
+    texto llano."""
+    frase, word_es = card.get("frase") or "", card.get("paraula_es") or ""
+    from . import languages
+    if not languages.PROFILES.get(card.get("language") or "", {}).get("furigana"):
+        return frase, word_es
+    from . import nlp
+    try:
+        ruby = nlp.furigana_html(frase, card["language"])
+        reading = nlp.lemma_reading(card.get("lema") or card.get("paraula") or "",
+                                    card["language"])
+    except Exception as e:                       # noqa: BLE001
+        # sin modelo o lo que sea: la tarjeta sale igual, sin lectura
+        failures.warn_once("anki-furigana", "tarjeta de japonés sin furigana", e)
+        return frase, word_es
+    if reading:
+        word_es = f"【{reading}】 {word_es}".strip()
+    return ruby or frase, word_es
+
+
 def build_note(card: dict, deck: str, model: str | None = None) -> dict:
+    frase, word_es = _furigana_fields(card)
     return {
         "deckName": deck,
         "modelName": model or config.NOTE_TYPE,
@@ -284,8 +313,8 @@ def build_note(card: dict, deck: str, model: str | None = None) -> dict:
             # para en el primer error, la cola entera quedaba atascada en
             # «enviando N». El lema siempre está.
             "Paraula": card["paraula"] or card.get("lema") or "",
-            "ParaulaES": card["paraula_es"] or "",
-            "Frase": card["frase"] or "",
+            "ParaulaES": word_es,
+            "Frase": frase,
             "FraseES": card["frase_es"] or "",
             "Audio": f"[sound:{card['audio_file']}]" if card.get("audio_file") else "",
             "Imatge": f'<img src="{card["image_file"]}">' if card.get("image_file") else "",
