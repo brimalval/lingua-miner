@@ -707,6 +707,42 @@ $("seed-btn").onclick = async () => {
   finally { btn.disabled = false; }
 };
 
+// progreso de Bunpro → estados del japonés (ver app/bunpro.py)
+function bunproLast(last) {
+  if (!last) return "";
+  return t("bunpro.last", last.at.replace("T", " "), last.known, last.learning);
+}
+async function loadBunpro() {
+  const sec = $("bunpro-section");
+  sec.hidden = SETTINGS?.language !== "ja";
+  if (sec.hidden) return;
+  const r = await api("/api/bunpro").catch(() => null);
+  if (!r) return;
+  $("bunpro-token").placeholder = r.has_token ? t("set.bunpro_token_saved") : t("set.bunpro_token_ph");
+  $("bunpro-status").textContent = bunproLast(r.last);
+}
+$("bunpro-btn").onclick = async () => {
+  const btn = $("bunpro-btn");
+  const st = $("bunpro-status");
+  btn.disabled = true;
+  st.textContent = t("bunpro.working");
+  try {
+    const r = await api("/api/bunpro/sync", {
+      method: "POST", body: JSON.stringify({ token: $("bunpro-token").value }),
+    });
+    if (r.error) { st.textContent = errMsg(r); return; }
+    const res = await pollJob(r.job_id, t("bunpro.working"));
+    if (!res) { st.textContent = t("bunpro.err"); return; }
+    $("bunpro-token").value = "";
+    $("bunpro-token").placeholder = t("set.bunpro_token_saved");
+    const msg = t("bunpro.done", res.added, res.updated, res.kept);
+    st.textContent = msg + " " + bunproLast(res);
+    toast(msg, "ok");
+    if (SESSION) { renderSegs(); renderOverlay(); updateComp(); }
+  } catch { st.textContent = t("bunpro.err"); }
+  finally { btn.disabled = false; }
+};
+
 // fuentes públicas del idioma de estudio: descubrir contenido sin saberse URLs
 const SRC_ICON = { tv: "i-captions", pod: "i-wave", archive: "i-folder" };
 function renderSources() {
@@ -1903,6 +1939,7 @@ async function openSettings() {
   $("set-deck").innerHTML = names.map((d) =>
     `<option${d === st.deck ? " selected" : ""}>${esc(d)}</option>`).join("");
   loadSeedDecks();               // mazos para sembrar vocabulario ya conocido
+  loadBunpro();
 }
 
 function renderShare(s) {
