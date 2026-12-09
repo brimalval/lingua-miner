@@ -35,6 +35,13 @@ CREATE TABLE IF NOT EXISTS word_status (
   status TEXT NOT NULL,          -- learning | known | ignored | tracking
   updated_at TEXT NOT NULL,      -- absent row = unknown (Migaku default)
   PRIMARY KEY (lemma, language));
+-- último estado que escribió una sincronización externa (Bunpro) por lema:
+-- si word_status sigue igual, la palabra es suya y se puede actualizar; si
+-- no, la cambió el usuario y se respeta (ver app/bunpro.py)
+CREATE TABLE IF NOT EXISTS synced_status (
+  source TEXT NOT NULL, lemma TEXT NOT NULL, language TEXT NOT NULL,
+  status TEXT NOT NULL,
+  PRIMARY KEY (source, lemma, language));
 """
 
 # Índices creados tras las migraciones (word_status puede recrearse). Aceleran
@@ -273,6 +280,32 @@ def word_statuses(con, lang: str = "ca") -> dict[str, str]:
     rs = con.execute("SELECT lemma, status FROM word_status "
                      "WHERE language=?", (lang,)).fetchall()
     return {r["lemma"]: r["status"] for r in rs}
+
+
+def synced_statuses(con, source: str, lang: str) -> dict[str, str]:
+    rs = con.execute("SELECT lemma, status FROM synced_status "
+                     "WHERE source=? AND language=?", (source, lang)).fetchall()
+    return {r["lemma"]: r["status"] for r in rs}
+
+
+def set_synced_statuses(con, source: str, pairs, lang: str):
+    with LOCK:
+        con.executemany("INSERT OR REPLACE INTO synced_status VALUES (?,?,?,?)",
+                        [(source, lm, lang, st) for lm, st in pairs])
+        con.commit()
+
+
+def set_word_statuses(con, pairs, lang: str):
+    """Varios (lema, estado) en una transacción; set_word_status hace commit
+    por cada uno, que con miles de lemas son minutos."""
+    now = _now()
+    with LOCK:
+        con.executemany(
+            "INSERT INTO word_status VALUES (?,?,?,?) "
+            "ON CONFLICT(lemma, language) DO UPDATE SET "
+            "status=excluded.status, updated_at=excluded.updated_at",
+            [(lm.strip().lower(), lang, st, now) for lm, st in pairs if lm.strip()])
+        con.commit()
 
 
 def mark_learning_if_new(con, lemma: str, lang: str = "ca"):

@@ -21,6 +21,7 @@ from . import (
     anki,
     ankiproxy,
     asbws,
+    bunpro,
     config,
     db,
     dictionary,
@@ -144,7 +145,7 @@ _ADMIN_POSTS = {
     "/api/sessions/upload", "/api/sessions/youtube", "/api/sessions/stream",
     "/api/sessions/text",
     "/api/sessions/sample",
-    "/api/update/apply", "/api/words/seed-anki",
+    "/api/update/apply", "/api/words/seed-anki", "/api/bunpro/sync",
     # el puente de asbplayer llega a tu colección de Anki entera
     "/ankiconnect",
     # crear sesiones y mover el Netflix del anfitrión
@@ -2629,6 +2630,50 @@ def words_seed_anki(req: SeedReq):
         return r
 
     return {"job_id": jobs.start(work, label="seed-anki")}
+
+
+# ---------- Bunpro ----------
+
+@app.get("/api/bunpro")
+def bunpro_status():
+    """Sin devolver el token: con el modo compartir esto lo ve la red."""
+    return {"has_token": bool(bunpro.load_token()), "last": bunpro.last_sync()}
+
+
+class BunproReq(BaseModel):
+    token: str = ""
+
+
+@app.post("/api/bunpro/sync")
+def bunpro_sync(req: BunproReq):
+    """Trae el progreso de Bunpro a los estados del japonés (ver app/bunpro.py).
+
+    El token nuevo solo se guarda si la sincronización sale bien: uno mal
+    copiado no debe pisar el que funcionaba.
+    """
+    token = bunpro.clean_token(req.token) or bunpro.load_token()
+    if not token:
+        return _err("err.bunpro_no_token", "falta el token de Bunpro")
+    if jobs.running_with_label("bunpro"):
+        return _err("err.bunpro_running", "ya hay una sincronización en marcha")
+
+    def work(jid):
+        def prog(p, _step):
+            jobs.set_progress(jid, p, "Sincronizando con Bunpro…",
+                              key="bunpro.working")
+        try:
+            res = bunpro.sync(CON, token, prog)
+        except bunpro.BunproError as e:
+            raise jobs.JobError(e.key, str(e)) from e
+        if req.token:
+            bunpro.save_token(token)
+        import datetime
+        res["at"] = datetime.datetime.now().isoformat(timespec="minutes")
+        bunpro.save_last(res)
+        jobs.set_progress(jid, 1.0, "Listo", key="job.done")
+        return res
+
+    return {"job_id": jobs.start(work, label="bunpro")}
 
 
 # ---------- export / import de progreso ----------
