@@ -359,3 +359,4 @@ def last_sync() -> dict | None:
 
 def save_last(res: dict) -> None:
     TOKEN_PATH.write_text(json.dumps({**_state(), "last": res}), encoding="utf-8")
+

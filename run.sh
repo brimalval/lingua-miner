@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Arranca LinguaMiner y abre la app en el navegador (macOS y Linux).
 cd "$(dirname "$0")"
 URL="http://localhost:8977"
